@@ -62,7 +62,14 @@ works everywhere").
   - Device API: `/api/fingerprint/register`, `/session`, `/employees`, `/templates`, `/enroll`, `/punch`, `/error`
   - Admin: **EMS → Fingerprint Attendance** (approve scanners, view who's enrolled, see which vendor each template came from)
 
-## Build the agent (on Windows)
+## Getting fingerAttend.exe
+
+**Easiest**: download the latest build from GitHub Releases — no Windows PC
+needed to build it, GitHub's own Windows runners do it automatically on
+every push (`.github/workflows/build-fingerAttend.yml`):
+https://github.com/bhagwant4040/finger-attend/releases/latest
+
+**Or build it yourself** (on Windows):
 ```
 cd agent
 build.bat
@@ -82,11 +89,17 @@ currently initializes successfully. Once real hardware is wired up for any
 vendor, this switches over automatically with no config changes needed.)
 
 ## How attendance punches work
-One scan toggles state — if the employee has no open session today it checks
-them in, otherwise it checks them out — same as the manual attendance page,
-so an employee can freely mix manual and fingerprint punches in one day and
-the daily total still adds up correctly (`AttendanceSession.source` records
-which method was used per punch).
+Touch the sensor → the app identifies you and shows a **confirmation
+screen** (your name, employee code, and whether it's about to check you in
+or out, with the time) → tap **Confirm Attendance** to actually record it,
+or **Cancel** to back out. Nothing is written to EMS until you confirm — the
+scan only previews what would happen.
+
+One scan toggles state — if you have no open session today it checks you in,
+otherwise it checks you out — same as the manual attendance page, so you can
+freely mix manual and fingerprint punches in one day and the daily total
+still adds up correctly (`AttendanceSession.source` records which method was
+used per punch).
 
 ## Notes
 - Config is stored per-PC at `%APPDATA%\fingerAttend\config.json` (server, agent id, token).
