@@ -303,11 +303,22 @@ class EMSClient:
         return r.json().get('templates', [])
 
     def enroll(self, employee_id, template_b64, vendor, finger_label='', quality=None):
+        """Submits a "Connect Fingerprint" request. Not immediately usable —
+        the server creates it with status='pending'; a boss/manager must
+        approve it in EMS → Fingerprint before /templates will ever hand it
+        back to any device for matching."""
         r = requests.post(self.server + '/api/fingerprint/enroll', json={
             'employee_id': employee_id, 'template': template_b64, 'vendor': vendor,
             'finger_label': finger_label, 'quality': quality,
         }, headers=self._headers(), timeout=15)
         return r.status_code, (r.json() if r.content else {})
+
+    def my_requests(self):
+        """Requests submitted from this PC + their approve/reject status."""
+        r = requests.get(self.server + '/api/fingerprint/my-requests',
+                         headers=self._headers(), timeout=15)
+        r.raise_for_status()
+        return r.json().get('requests', [])
 
     def preview(self, employee_id):
         """Read-only — what would happen if this employee punched right now.
@@ -451,19 +462,21 @@ class App:
         nb = ttk.Notebook(f)
         nb.pack(fill='both', expand=True, padx=10, pady=10)
         att_tab = tk.Frame(nb)
-        enroll_tab = tk.Frame(nb)
+        connect_tab = tk.Frame(nb)
         nb.add(att_tab, text='Attendance')
-        nb.add(enroll_tab, text='Enroll')
+        nb.add(connect_tab, text='Connect Fingerprint')
 
         self._build_attendance_tab(att_tab)
-        self._build_enroll_tab(enroll_tab)
+        self._build_connect_tab(connect_tab)
 
         self._refresh_templates()
         self._refresh_employees()
+        self._refresh_my_requests()
         self.root.after(self.CACHE_REFRESH_MS, self._auto_refresh_loop)
 
     def _auto_refresh_loop(self):
         self._refresh_templates()
+        self._refresh_my_requests()
         self.root.after(self.CACHE_REFRESH_MS, self._auto_refresh_loop)
 
     def _refresh_templates(self):
@@ -513,12 +526,49 @@ class App:
         threading.Thread(target=go, daemon=True).start()
 
     def _on_employees_loaded(self):
-        labels = [f'{e["name"]} ({e["employee_id"]})' for e in self.employees]
-        self.enroll_combo['values'] = labels
-        self.enroll_id_by_label = {
+        self._connect_labels = [f'{e["name"]} ({e["employee_id"]})' for e in self.employees]
+        self.connect_id_by_label = {
             f'{e["name"]} ({e["employee_id"]})': e['employee_id'] for e in self.employees
         }
+        try:
+            self.connect_combo['values'] = self._connect_labels
+        except (tk.TclError, AttributeError):
+            pass
         self._on_templates_loaded()   # refresh attendance combo's name lookups too
+
+    def _refresh_my_requests(self):
+        def go():
+            try:
+                reqs = self.client.my_requests()
+            except Exception:
+                return
+            self.root.after(0, lambda: self._on_my_requests_loaded(reqs))
+        threading.Thread(target=go, daemon=True).start()
+
+    def _on_my_requests_loaded(self, reqs):
+        try:
+            for w in self.connect_requests_frame.winfo_children():
+                w.destroy()
+            if not reqs:
+                tk.Label(self.connect_requests_frame, text='No requests submitted from this PC yet.',
+                         fg='#888').pack(anchor='w')
+                return
+            status_style = {
+                'pending': ('Waiting for admin approval', '#92400e'),
+                'approved': ('Approved — enabled for attendance', '#166534'),
+                'rejected': ('Rejected', '#c0392b'),
+            }
+            for req in reqs[:8]:
+                text, color = status_style.get(req['status'], (req['status'], '#555'))
+                label = f'{req["name"]} ({req["employee_id"]})'
+                if req.get('finger_label'):
+                    label += f' — {req["finger_label"]}'
+                row = tk.Frame(self.connect_requests_frame)
+                row.pack(fill='x', anchor='w', pady=1)
+                tk.Label(row, text=label, anchor='w').pack(side='left')
+                tk.Label(row, text=text, fg=color, font=('Segoe UI', 9, 'bold')).pack(side='right')
+        except (tk.TclError, AttributeError):
+            pass
 
     def _build_attendance_tab(self, tab):
         """Three-state flow: IDLE (waiting for a touch) → CONFIRM (scan
@@ -625,44 +675,73 @@ class App:
         # Kiosk-style auto-reset — next person can walk up without anyone touching the mouse.
         self.root.after(2500, self._att_show_idle)
 
-    def _build_enroll_tab(self, tab):
+    def _build_connect_tab(self, tab):
+        """Self-service enrollment: an employee searches for THEIR OWN code,
+        captures a fingerprint, and taps Register — this submits a request,
+        it does NOT go live immediately. A boss/manager must approve it in
+        EMS → Fingerprint before it's usable at the Attendance tab (the
+        server's /templates only ever hands out status='approved' rows)."""
         simulated = self.device.vendor_name == 'simulated'
-        tk.Label(tab, text='Enroll a new fingerprint', font=('Segoe UI', 13, 'bold')).pack(pady=(16, 4))
+        self._connect_labels = []
+        self.connect_id_by_label = {}
+
+        tk.Label(tab, text='Connect your fingerprint', font=('Segoe UI', 13, 'bold')).pack(pady=(16, 4))
         tk.Label(tab, text='(TEST MODE: capture is simulated)' if simulated
                  else f'Using {self.device.display_name}', fg='#888').pack()
+        tk.Label(tab, text="Search for your employee code, capture, then tap Register.\n"
+                          "An admin has to approve it before it works for check-in/out.",
+                 fg='#555', justify='center').pack(pady=(4, 0))
 
-        tk.Label(tab, text='Employee').pack(anchor='w', padx=40, pady=(14, 0))
-        self.enroll_combo = ttk.Combobox(tab, width=40, state='readonly')
-        self.enroll_combo.pack(padx=40)
-        self.enroll_id_by_label = {}
+        tk.Label(tab, text='Search your name or employee code').pack(anchor='w', padx=40, pady=(14, 0))
+        self.connect_combo = ttk.Combobox(tab, width=40)  # typeable, not readonly — this is a search box
+        self.connect_combo.pack(padx=40)
+
+        def on_key(_evt=None):
+            typed = self.connect_combo.get().strip().lower()
+            if not typed:
+                filtered = self._connect_labels
+            else:
+                filtered = [lbl for lbl in self._connect_labels if typed in lbl.lower()]
+            self.connect_combo['values'] = filtered
+
+        self.connect_combo.bind('<KeyRelease>', on_key)
 
         tk.Label(tab, text='Finger (optional, e.g. "right thumb")').pack(anchor='w', padx=40, pady=(10, 0))
         finger_var = tk.StringVar()
         tk.Entry(tab, textvariable=finger_var, width=40).pack(padx=40)
 
-        self.enroll_result = tk.Label(tab, text='', font=('Segoe UI', 11))
-        self.enroll_result.pack(pady=14)
+        self.connect_result = tk.Label(tab, text='', font=('Segoe UI', 11), wraplength=440, justify='center')
+        self.connect_result.pack(pady=14)
 
-        def do_enroll():
-            label = self.enroll_combo.get()
-            if not label or label not in self.enroll_id_by_label:
-                self.enroll_result.config(text='Pick an employee first.', fg='#c0392b')
+        def do_register():
+            label = self.connect_combo.get().strip()
+            employee_id = self.connect_id_by_label.get(label)
+            if not employee_id:
+                self.connect_result.config(
+                    text='Pick your name/code from the search results first.', fg='#c0392b')
                 return
-            employee_id = self.enroll_id_by_label[label]
             template_b64, quality = self.device.capture(simulate_employee_id=employee_id)
             if not template_b64:
-                self.enroll_result.config(text='No capture received (timed out or cancelled).', fg='#c0392b')
+                self.connect_result.config(text='No capture received (timed out or cancelled).', fg='#c0392b')
                 return
             status, resp = self.client.enroll(employee_id, template_b64, self.device.vendor_name,
                                               finger_var.get().strip(), quality)
             if status == 200 and resp.get('ok'):
-                self.enroll_result.config(text=f'✓ Enrolled {label}', fg='#15803d')
-                self._refresh_templates()
+                self.connect_result.config(
+                    text=f'✓ Request submitted for {label} — waiting for admin approval.', fg='#92400e')
+                self.connect_combo.set('')
+                finger_var.set('')
+                self._refresh_my_requests()
             else:
-                self.enroll_result.config(text=f'✗ {resp.get("error", "enroll failed")}', fg='#c0392b')
+                self.connect_result.config(text=f'✗ {resp.get("error", "request failed")}', fg='#c0392b')
 
-        tk.Button(tab, text='Simulate Capture & Enroll' if simulated else 'Capture & Enroll', command=do_enroll,
-                 bg='#2563eb', fg='white', padx=16, pady=8).pack(pady=6)
+        tk.Button(tab, text='Simulate Capture & Register' if simulated else 'Capture & Register',
+                 command=do_register, bg='#2563eb', fg='white', padx=16, pady=8).pack(pady=6)
+
+        tk.Label(tab, text='Your requests from this PC', font=('Segoe UI', 10, 'bold')).pack(
+            anchor='w', padx=40, pady=(14, 2))
+        self.connect_requests_frame = tk.Frame(tab)
+        self.connect_requests_frame.pack(fill='x', padx=40)
 
 
 def main():

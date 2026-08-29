@@ -59,8 +59,28 @@ works everywhere").
 ## Parts
 - **Agent** (`agent/agent.py`) — runs on the scanner PC. Packaged to `fingerAttend.exe`.
 - **Backend + dashboard** — inside EMS (`ems.rajivsyndicate.com`):
-  - Device API: `/api/fingerprint/register`, `/session`, `/employees`, `/templates`, `/enroll`, `/punch`, `/error`
-  - Admin: **EMS → Fingerprint Attendance** (approve scanners, view who's enrolled, see which vendor each template came from)
+  - Device API: `/api/fingerprint/register`, `/session`, `/employees`, `/templates`, `/enroll`, `/my-requests`, `/preview/<id>`, `/punch`, `/error`
+  - Admin: **EMS → Fingerprint** (approve scanners, approve/reject/edit/delete individual fingerprint requests, see who's enrolled and which vendor each template came from)
+
+## Fingerprint registration requires admin approval
+
+Enrolling is now a two-step, self-service request/approval flow (not
+instant):
+1. On the scanner PC, an employee opens the **Connect Fingerprint** tab,
+   searches for their own name/employee code, captures a scan, and taps
+   **Register**. This submits a *request* — `FingerprintTemplate.status`
+   starts at `'pending'`.
+2. A boss/manager reviews it in **EMS → Fingerprint** ("Pending fingerprint
+   requests") and clicks **Approve** or **Reject**.
+3. Only once approved does `/api/fingerprint/templates` (what every scanner
+   PC caches locally to match scans against) ever include it — a pending or
+   rejected fingerprint is invisible to the Attendance tab's matching pool,
+   so it can't be used to check in/out until an admin says so.
+
+Admins can also **edit** a template's finger label or reassign it to a
+different employee code (fixes a mis-registration without redoing the
+capture), and **delete** any template regardless of status — all from
+**EMS → Fingerprint → [employee]**.
 
 ## Getting fingerAttend.exe
 
@@ -79,9 +99,12 @@ Produces `agent\dist\fingerAttend.exe`.
 ## Install on the scanner PC
 1. Copy `fingerAttend.exe` to the PC.
 2. Run it → enter **Office** and a **name for this PC** (e.g. "Reception scanner").
-3. In **EMS → Fingerprint Attendance**, the device shows as **Pending** → click **Approve**.
-4. Back on the PC: the **Enroll** tab registers each employee's fingerprint.
-5. The **Attendance** tab is what employees use to check in/out.
+3. In **EMS → Fingerprint**, the device shows as **Pending** → click **Approve**.
+4. Back on the PC: each employee uses the **Connect Fingerprint** tab to
+   submit their own fingerprint request (search their code → capture →
+   Register) — an admin then approves it in EMS before it's usable.
+5. The **Attendance** tab is what employees use to check in/out, once their
+   fingerprint is approved.
 
 (Right now both tabs run in TEST MODE — a yellow banner says so, and buttons
 say "Simulate…" instead of the real action, since no scanner driver
