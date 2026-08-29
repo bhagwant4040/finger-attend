@@ -1,0 +1,56 @@
+name: Build mantra_inspect.exe
+
+# One-off diagnostic tool (NOT the fingerAttend app) — inspects the Mantra
+# RD Service's internal DLLs to check for a usable raw capture/match API.
+# Built the same way as fingerAttend.exe: GitHub's Windows runners, no local
+# Windows PC needed.
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['mantra_inspect/**']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        working-directory: mantra_inspect
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build mantra_inspect.exe
+        working-directory: mantra_inspect
+        run: >
+          pyinstaller --onefile --name mantra_inspect --console
+          inspect_mantra.py
+
+      - name: Upload mantra_inspect.exe (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mantra_inspect-exe
+          path: mantra_inspect/dist/mantra_inspect.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "mantra-inspect-latest" >/dev/null 2>&1; then
+            gh release upload "mantra-inspect-latest" mantra_inspect/dist/mantra_inspect.exe --clobber
+          else
+            gh release create "mantra-inspect-latest" mantra_inspect/dist/mantra_inspect.exe \
+              --title "mantra_inspect (diagnostic tool)" --notes "One-off tool to inspect Mantra RD Service DLLs. Not the fingerAttend app."
+          fi
