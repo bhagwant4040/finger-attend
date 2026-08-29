@@ -1,0 +1,102 @@
+# fingerAttend — Universal Fingerprint Attendance
+
+A Windows app that lets employees check in/out with a fingerprint scanner
+instead of (or alongside) manual attendance marking. Built to work with
+**any scanner vendor**, not tied to one brand — see "Universal scanner
+support" below. Same approve-first device model as winMon/locEMS.
+
+## ⚠️ Current status: TEST MODE (no real hardware wired up yet)
+
+We own one Mantra MFS110, but its SDK isn't wired up yet — the device was
+bought via Amazon (retail), and Mantra's developer portal requires a
+"Sales/Partner Code" that a retail buyer doesn't have. A support ticket is
+open with Mantra (`servico@mantratec.com`) to resolve this.
+
+**Everything else is built and fully working** — registration, admin
+approval, employee enrollment, template caching, 1:N matching, attendance
+punching (via the same `AttendanceSession` mechanism the manual "Mark
+Attendance" page uses) — verified end-to-end (twice, independently) against
+a real running EMS backend. The only unfinished piece is `MantraDevice`'s
+actual hardware calls in `agent/agent.py`; until any real driver
+initializes successfully, the app automatically runs in TEST MODE
+(`SimulatedDevice`): instead of a real scan, the operator picks a name from
+a dropdown ("Simulate Scan" / "Simulate Capture & Enroll").
+
+## Universal scanner support
+
+The app never talks to a specific vendor's SDK directly — everything goes
+through a `BaseFingerprintDevice` interface (`agent/agent.py`):
+
+```python
+class BaseFingerprintDevice(ABC):
+    def init(self): ...      # try to bring up this vendor's hardware/SDK
+    def uninit(self): ...
+    def capture(self, timeout_ms=10000, simulate_employee_id=None): ...  # -> (template_b64, quality)
+    def match(self, template_a_b64, template_b_b64): ...                 # -> bool
+```
+
+**To add support for a new scanner brand**: write one class implementing
+those 4 methods, add one line to `DEVICE_DRIVERS`, done — nothing else in
+the app changes. At startup, `detect_device()` tries every registered
+driver in order and uses whichever one actually initializes (a real scanner
+plugged in with its SDK installed); if none do, it falls back to
+`SimulatedDevice` automatically, so the app is never dead-in-the-water.
+
+**Important limitation — this is biometrics, not software**: a fingerprint
+template captured by one vendor's SDK generally can NOT be matched by a
+different vendor's SDK, even when both claim "ISO 19794-2" — the minutiae
+extraction/matching algorithms differ. This abstraction makes the *software*
+vendor-agnostic; it doesn't make *templates* cross-vendor compatible. Every
+enrolled template records which vendor captured it
+(`FingerprintTemplate.vendor` in EMS), and the agent only attempts to match
+a live scan against templates from its own active vendor
+(`App._matching_pool()`). If you deploy scanners from two different vendors,
+an employee enrolled on one won't be recognized by the other — they'd need
+to enroll on each vendor separately (an employee having multiple templates
+is already fully supported, just worth knowing before assuming "enroll once,
+works everywhere").
+
+## Parts
+- **Agent** (`agent/agent.py`) — runs on the scanner PC. Packaged to `fingerAttend.exe`.
+- **Backend + dashboard** — inside EMS (`ems.rajivsyndicate.com`):
+  - Device API: `/api/fingerprint/register`, `/session`, `/employees`, `/templates`, `/enroll`, `/punch`, `/error`
+  - Admin: **EMS → Fingerprint Attendance** (approve scanners, view who's enrolled, see which vendor each template came from)
+
+## Build the agent (on Windows)
+```
+cd agent
+build.bat
+```
+Produces `agent\dist\fingerAttend.exe`.
+
+## Install on the scanner PC
+1. Copy `fingerAttend.exe` to the PC.
+2. Run it → enter **Office** and a **name for this PC** (e.g. "Reception scanner").
+3. In **EMS → Fingerprint Attendance**, the device shows as **Pending** → click **Approve**.
+4. Back on the PC: the **Enroll** tab registers each employee's fingerprint.
+5. The **Attendance** tab is what employees use to check in/out.
+
+(Right now both tabs run in TEST MODE — a yellow banner says so, and buttons
+say "Simulate…" instead of the real action, since no scanner driver
+currently initializes successfully. Once real hardware is wired up for any
+vendor, this switches over automatically with no config changes needed.)
+
+## How attendance punches work
+One scan toggles state — if the employee has no open session today it checks
+them in, otherwise it checks them out — same as the manual attendance page,
+so an employee can freely mix manual and fingerprint punches in one day and
+the daily total still adds up correctly (`AttendanceSession.source` records
+which method was used per punch).
+
+## Notes
+- Config is stored per-PC at `%APPDATA%\fingerAttend\config.json` (server, agent id, token).
+- If the admin **Revokes** the scanner in EMS, it stops working immediately.
+- Matching happens **on the device**, not on the server — the server only
+  stores/distributes templates (tagged by vendor) for the device(s) to cache
+  and compare against locally, since scanner SDKs are Windows-only.
+- To wire up the Mantra driver once SDK access comes through: see the big
+  docstring on `MantraDevice` in `agent.py` for the exact TODOs (pythonnet
+  vs ctypes, expected `Init()`/`AutoCapture()`/`ISOTemplate()`/`MatchISO()`
+  call shape). `MantraDevice.init()` currently honestly returns `False`;
+  once it does real work and returns `True` on success, `detect_device()`
+  picks it up automatically — no other code needs to change.

@@ -1,0 +1,2 @@
+requests==2.32.3
+# pythonnet==3.0.5   # uncomment once real Mantra SDK integration is added (see MantraDevice in agent.py)
