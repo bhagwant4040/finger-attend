@@ -149,33 +149,55 @@ class MantraDevice(BaseFingerprintDevice):
     same SDK).
 
     ⚠️ NOT YET IMPLEMENTED — real SDK integration is blocked on SDK access
-    (see module docstring: Mantra's developer portal requires a Sales/
-    Partner Code we don't have as a retail/Amazon buyer). init() honestly
-    returns False until this is filled in, so detect_device() automatically
-    falls back to SimulatedDevice — the app stays fully usable in the
-    meantime, it just won't find a real Mantra unit.
+    (Mantra's own developer portal, servico.mantratecapp.com, requires a
+    Sales/Partner Code we don't have as a retail/Amazon buyer). init()
+    honestly returns False until this is filled in, so detect_device()
+    automatically falls back to SimulatedDevice — the app stays fully usable
+    in the meantime, it just won't find a real Mantra unit.
 
-    Research so far (no vendor docs were publicly available; pieced together
-    from Mantra's Android SDK sample code, which Mantra states mirrors the
-    Windows API shape) points to:
+    IMPORTANT DISTINCTION (found 2026-08-29): Mantra ships TWO different
+    things under the MFS100/MFS110 name, on different download paths:
+      1. "RD Service" — the Aadhaar-compliant wrapper. Freely downloadable,
+         NO partner code (e.g. rdservice.in/downloads/mantra-drivers,
+         Mantra's own driver installer). Talks over local HTTPS and returns
+         an ENCRYPTED UIDAI PID block — deliberately NOT a raw template, so
+         this alone can NEVER be used for our own storage/matching. This is
+         the same RD Service already ruled out earlier in this project.
+      2. The raw capture/match SDK (Init/AutoCapture/GetISOTemplate/
+         MatchISO — what we actually need) — normally distributed only
+         through the gated Servico portal.
+      TODO next time someone has hands-on Windows access to the scanner PC:
+      install the FREE driver/RD-Service package (link above — legitimate,
+      no partner code, and needed for Windows to recognize the device
+      either way), then check what got installed under
+      `C:\\Program Files\\Mantra\\...` / `C:\\Windows\\System32\\` for a raw SDK
+      DLL (something like MFS100.dll / Mantra.MFS100.dll — name unconfirmed).
+      RD Service has to call those same low-level capture methods
+      internally before it encrypts the result into a PID block, so the
+      underlying DLL *may* be present and callable directly even without
+      going through Servico — genuinely unconfirmed, but worth 10 minutes
+      to check before waiting further on Mantra support.
 
+    Confirmed call shape (found via Mantra's own published SDK method docs,
+    2026-08-29 — more trustworthy than the old third-party-sample-code
+    guess, but still not verified against the actual DLL in hand):
+        self._dev = MFS100(); self._dev.Init()
+        fp = FingerData()
+        ret = self._dev.AutoCapture(fp, timeout_ms, False)  # blocking capture
+        template_bytes = fp.GetISOTemplate()                  # method call, not a property
+        quality = fp.Quality  (or fp.Nfiq)
+        self._dev.UnInit()
+      - Matching: self._dev.MatchISO(template_a_bytes, template_b_bytes) ->
+        int score, RANGE 0 to 100000 (not the old guessed ~1400 scale).
+        Documented recommended match threshold: score >= 14000. Still
+        confirm against the real SDK once in hand — this is from Mantra's
+        published method reference, not from running the actual DLL.
       - It's a .NET assembly (Windows DotNet RD SDK), not a plain C DLL —
         plan to load it via `pythonnet` (`pip install pythonnet`, then
         `import clr; clr.AddReference(r'C:\\path\\to\\Mantra...dll')`), not
-        raw `ctypes`. Confirm this once the actual SDK zip is in hand — open
-        the DLL in ILSpy/dotPeek: if it's IL, pythonnet is right; if it's a
-        plain PE with C exports, ctypes works instead.
-      - Expected call shape (verify exact names against the real SDK):
-          self._dev = MFS100(); self._dev.Init()
-          fp = FingerData()
-          ret = self._dev.AutoCapture(fp, timeout_ms, False)  # blocking capture
-          template_bytes = fp.ISOTemplate()                    # ISO 19794-2, use for storage/match
-          quality = fp.Quality  (or fp.Nfiq)
-          self._dev.UnInit()
-      - Matching: self._dev.MatchISO(template_a_bytes, template_b_bytes) ->
-        int score. ~1400 was the commonly-cited match threshold in
-        third-party sample code — DO NOT trust this blindly, confirm against
-        the real SDK's documentation once available.
+        raw `ctypes`. Confirm once the DLL is in hand — open it in
+        ILSpy/dotPeek: if it's IL, pythonnet is right; if it's a plain PE
+        with C exports, ctypes works instead.
       - Templates should be base64-encoded here before returning from
         capture() — that's already how the EMS API expects them
         (FingerprintTemplate.template_data is a base64 string), matching
