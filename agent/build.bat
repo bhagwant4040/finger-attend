@@ -9,11 +9,8 @@ call venv\Scripts\activate
 pip install --upgrade pip
 pip install -r requirements.txt pyinstaller
 
-REM --console kept ON for now (unlike winMon's --noconsole) since this is an
-REM operator-facing kiosk app with its own Tkinter window, not a silent
-REM background agent — remove --console once the app is stable and you want
-REM it to look cleaner (no black terminal window behind the GUI).
-pyinstaller --onefile --name fingerAttend --version-file version_info.txt agent.py
+REM --windowed: no black terminal window behind the Tkinter GUI on launch.
+pyinstaller --onefile --name fingerAttend --windowed --version-file version_info.txt agent.py
 
 echo.
 echo Built: dist\fingerAttend.exe

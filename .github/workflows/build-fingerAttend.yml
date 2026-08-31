@@ -32,7 +32,7 @@ jobs:
       - name: Build fingerAttend.exe
         working-directory: agent
         run: >
-          pyinstaller --onefile --name fingerAttend --noupx
+          pyinstaller --onefile --name fingerAttend --noupx --windowed
           --version-file version_info.txt
           agent.py
 
